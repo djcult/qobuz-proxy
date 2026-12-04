@@ -123,6 +123,16 @@ class QobuzProxy:
         # Background retry tasks for speakers that failed to start, keyed by
         # slugified speaker name. Also keeps strong references to the tasks.
         self._speaker_retry_tasks: dict[str, asyncio.Task[None]] = {}
+        # Speakers whose start is in progress, keyed by slugified name. Two web
+        # UI logins, or a login and a background retry, would otherwise start
+        # the same speaker twice and the second start would fail to bind its
+        # discovery port. Checking and reserving happen without an await in
+        # between, so no lock is needed and one slow renderer never holds up
+        # the others.
+        self._starting_speaker_ids: set[str] = set()
+        # Bumped by _stop_speakers (logout, shutdown). A start that was in
+        # flight when it changed releases its speaker instead of keeping it.
+        self._speakers_epoch = 0
 
     # ------------------------------------------------------------------
     # Public interface
@@ -445,9 +455,13 @@ class QobuzProxy:
         self._save_config()
 
         speaker = Speaker(config=sc, api_client=self._api_client, app_id=self._app_id)
-        started = await speaker.start()
-        if started:
-            self._speakers.append(speaker)
+        epoch = self._speakers_epoch
+        self._starting_speaker_ids.add(new_id)
+        try:
+            started = await speaker.start()
+        finally:
+            self._starting_speaker_ids.discard(new_id)
+        if started and await self._adopt_started_speaker(speaker, sc, epoch):
             return speaker.get_status()
 
         logger.warning(f"Speaker '{name}' saved but failed to start — retrying in background")
@@ -482,7 +496,8 @@ class QobuzProxy:
         old_config = self._config.speakers[config_idx]
 
         new_name = body.get("name", old_config.name).strip()
-        if slugify_name(new_name) != speaker_id:
+        new_id = slugify_name(new_name)
+        if new_id != speaker_id:
             for i, sc in enumerate(self._config.speakers):
                 if i != config_idx and slugify_name(sc.name) == slugify_name(new_name):
                     raise ValueError(f"Speaker '{new_name}' already exists")
@@ -511,23 +526,61 @@ class QobuzProxy:
             alsa_latency_us=int(body.get("alsa_latency_us", old_config.alsa_latency_us)),
         )
 
+        # The edited speaker replaces any pending boot retry of the old config.
+        # Wait for an attempt in flight to unwind so its reservation is gone:
+        # editing a speaker whose renderer is unreachable is the usual fix.
+        retry_task = self._speaker_retry_tasks.pop(speaker_id, None)
+        if retry_task is not None and not retry_task.done():
+            retry_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await retry_task
+            # Speakers may have been removed or renamed while waiting: find the
+            # entries again so the edit doesn't overwrite another speaker.
+            config_idx = next(
+                (
+                    i
+                    for i, sc in enumerate(self._config.speakers)
+                    if slugify_name(sc.name) == speaker_id
+                ),
+                None,
+            )
+            if config_idx is None:
+                raise KeyError(speaker_id)
+            if new_id != speaker_id and any(
+                i != config_idx and slugify_name(sc.name) == new_id
+                for i, sc in enumerate(self._config.speakers)
+            ):
+                raise ValueError(f"Speaker '{new_name}' already exists")
+            speaker_idx = next(
+                (i for i, s in enumerate(self._speakers) if slugify_name(s.name) == speaker_id),
+                None,
+            )
+        if {speaker_id, new_id} & self._starting_speaker_ids:
+            # A login is starting it right now; a second instance would fight
+            # it for the same ports.
+            raise ValueError(f"Speaker '{old_config.name}' is starting; try again in a moment")
+
         # Persist first: the edit is saved even if the restart below fails
         self._config.speakers[config_idx] = new_config
         self._save_config()
 
-        # The edited speaker replaces any pending boot retry of the old config
-        self._cancel_speaker_retry(speaker_id)
+        epoch = self._speakers_epoch
+        reserved = {speaker_id, new_id}
+        self._starting_speaker_ids |= reserved
+        try:
+            if speaker_idx is not None:
+                old_speaker = self._speakers.pop(speaker_idx)
+                await old_speaker.stop()
 
-        if speaker_idx is not None:
-            await self._speakers[speaker_idx].stop()
-
-        assert self._api_client is not None
-        new_speaker = Speaker(config=new_config, api_client=self._api_client, app_id=self._app_id)
-        started = await new_speaker.start()
-        if speaker_idx is not None:
-            self._speakers[speaker_idx] = new_speaker
-        else:
-            self._speakers.append(new_speaker)
+            assert self._api_client is not None
+            new_speaker = Speaker(
+                config=new_config, api_client=self._api_client, app_id=self._app_id
+            )
+            started = await new_speaker.start()
+        finally:
+            self._starting_speaker_ids -= reserved
+        # Kept even when the start failed, so the web UI shows its status
+        await self._adopt_started_speaker(new_speaker, new_config, epoch)
 
         status = new_speaker.get_status()
         if not started:
@@ -695,8 +748,9 @@ class QobuzProxy:
             logger.info(f"No speakers configured — add speakers at http://localhost:{port}")
             return
 
-        running_ids = {slugify_name(s.name) for s in self._speakers}
-        configs = [sc for sc in self._config.speakers if slugify_name(sc.name) not in running_ids]
+        configs = [sc for sc in self._config.speakers if not self._speaker_active(sc.name)]
+        if not configs:
+            return  # All running, or being started by another login or retry
 
         speakers = [
             Speaker(
@@ -707,6 +761,9 @@ class QobuzProxy:
             for sc in configs
         ]
 
+        epoch = self._speakers_epoch
+        reserved = {slugify_name(sc.name) for sc in configs}
+        self._starting_speaker_ids |= reserved
         tasks = [asyncio.ensure_future(s.start()) for s in speakers]
         try:
             results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -717,16 +774,24 @@ class QobuzProxy:
             await asyncio.gather(*tasks, return_exceptions=True)
             await asyncio.gather(*[s.stop() for s in speakers], return_exceptions=True)
             raise
+        finally:
+            self._starting_speaker_ids -= reserved
 
         for sc, speaker, result in zip(configs, speakers, results):
             if isinstance(result, BaseException) or result is False:
                 reason = f": {result}" if isinstance(result, BaseException) else ""
+                if epoch != self._speakers_epoch:
+                    self._retry_after_stale_start(sc)  # Only if logged in again
+                    continue
                 logger.warning(
                     f"Speaker '{speaker.name}' failed to start{reason} — retrying in background"
                 )
                 self._schedule_speaker_retry(sc)
             else:
-                self._speakers.append(speaker)
+                await self._adopt_started_speaker(speaker, sc, epoch)
+
+        if epoch != self._speakers_epoch:
+            return  # Stopped while starting (logout or shutdown)
 
         if not self._speakers:
             logger.error(
@@ -777,7 +842,14 @@ class QobuzProxy:
                 if self._api_client is None:
                     return  # Logged out — speakers restart on the next login
 
+                if any(slugify_name(s.name) == speaker_id for s in self._speakers):
+                    return  # Started meanwhile by another path (e.g. a second login)
+                if speaker_id in self._starting_speaker_ids:
+                    continue  # Another path is starting it; check again next round
+
                 speaker = Speaker(config=config, api_client=self._api_client, app_id=self._app_id)
+                epoch = self._speakers_epoch
+                self._starting_speaker_ids.add(speaker_id)
                 try:
                     started = await speaker.start()
                 except asyncio.CancelledError:
@@ -786,10 +858,14 @@ class QobuzProxy:
                 except Exception as e:
                     logger.debug(f"Speaker '{config.name}' retry raised: {e}")
                     started = False
+                finally:
+                    self._starting_speaker_ids.discard(speaker_id)
 
                 if started:
-                    self._speakers.append(speaker)
-                    logger.info(f"Speaker '{config.name}' started after {attempt} retry attempt(s)")
+                    if await self._adopt_started_speaker(speaker, config, epoch):
+                        logger.info(
+                            f"Speaker '{config.name}' started after {attempt} retry attempt(s)"
+                        )
                     return
 
                 logger.info(
@@ -799,11 +875,60 @@ class QobuzProxy:
         finally:
             self._speaker_retry_tasks.pop(speaker_id, None)
 
+    def _speaker_active(self, name: str) -> bool:
+        """Whether a speaker is running or has a start in progress."""
+        speaker_id = slugify_name(name)
+        return speaker_id in self._starting_speaker_ids or any(
+            slugify_name(s.name) == speaker_id for s in self._speakers
+        )
+
+    async def _adopt_started_speaker(
+        self, speaker: Speaker, config: SpeakerConfig, epoch: int
+    ) -> bool:
+        """Add a just-started speaker to the running list.
+
+        If the speakers were stopped while it was starting (logout, shutdown),
+        or its config entry was removed or replaced meanwhile, it is stopped
+        instead, so no speaker outlives a logout or its own config.
+        """
+        if not any(sc is config for sc in self._config.speakers):
+            logger.info(f"Speaker '{speaker.name}' was removed or edited while starting; releasing")
+            await speaker.stop()
+            return False
+        if epoch != self._speakers_epoch:
+            logger.info(f"Speaker '{speaker.name}' came up after speakers were stopped; releasing")
+            await speaker.stop()
+            self._retry_after_stale_start(config)
+            return False
+        self._speakers.append(speaker)
+        return True
+
+    def _retry_after_stale_start(self, config: SpeakerConfig) -> None:
+        """Restart a speaker whose start straddled a logout and a new login.
+
+        The new login skipped it because this start still held its reservation,
+        so without a retry it would stay stopped until the next login.
+        """
+        if self._api_client is None or not self._is_running:
+            return  # Logged out or shutting down; the next login starts it
+        if any(sc is config for sc in self._config.speakers):
+            self._schedule_speaker_retry(config)
+
     async def _stop_speakers(self) -> None:
-        """Stop all running speakers and any pending start retries."""
-        for task in list(self._speaker_retry_tasks.values()):
+        """Stop all running speakers and any pending start retries.
+
+        Starts still in flight (a login or a speaker edit) release their speaker
+        when they finish, because the epoch changes here.
+        """
+        self._speakers_epoch += 1
+        retries = list(self._speaker_retry_tasks.values())
+        for task in retries:
             task.cancel()
         self._speaker_retry_tasks.clear()
+        # Let cancelled attempts unwind (stop their half-started speaker and drop
+        # their reservation) before returning, so a login right after a logout
+        # doesn't skip a speaker whose old attempt still looks like it's starting.
+        await asyncio.gather(*retries, return_exceptions=True)
 
         if self._speakers:
             await asyncio.gather(*[s.stop() for s in self._speakers], return_exceptions=True)
