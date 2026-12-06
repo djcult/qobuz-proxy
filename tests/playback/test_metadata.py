@@ -27,8 +27,8 @@ class TestAudioQuality:
         """Test getting name for known quality IDs."""
         assert AudioQuality.get_name(5) == "MP3 320kbps"
         assert AudioQuality.get_name(6) == "FLAC CD (16-bit/44.1kHz)"
-        assert AudioQuality.get_name(7) == "FLAC Hi-Res (24-bit/96kHz)"
-        assert AudioQuality.get_name(27) == "FLAC Hi-Res (24-bit/192kHz)"
+        assert AudioQuality.get_name(7) == "FLAC Hi-Res (up to 24-bit/96kHz)"
+        assert AudioQuality.get_name(27) == "FLAC Hi-Res (up to 24-bit/192kHz)"
 
     def test_get_name_unknown_quality(self) -> None:
         """Test getting name for unknown quality ID."""
@@ -74,7 +74,7 @@ class TestTrackMetadata:
         assert result["duration_ms"] == 180000
         assert result["artwork_url"] == "https://example.com/art.jpg"
         assert result["quality"] == 27
-        assert result["quality_name"] == "FLAC Hi-Res (24-bit/192kHz)"
+        assert result["quality_name"] == "FLAC Hi-Res (up to 24-bit/192kHz)"
 
     def test_duration_s_property(self) -> None:
         """Test duration_s property conversion."""
@@ -594,7 +594,7 @@ class TestMetadataService:
 
         assert "Now playing: Test Artist - Test Track" in caplog.text
         assert "[Test Album]" in caplog.text
-        assert "FLAC Hi-Res (24-bit/192kHz)" in caplog.text
+        assert "FLAC Hi-Res (up to 24-bit/192kHz)" in caplog.text
 
 
 class TestUnavailableTracks:

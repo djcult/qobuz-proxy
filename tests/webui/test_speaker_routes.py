@@ -188,31 +188,28 @@ class TestSpeakerCRUD:
 
 class TestSpeakerPlaybackControl:
     async def test_control_speaker(self, client: TestClient) -> None:
-        client.app["on_control_speaker"] = AsyncMock(
-            return_value={
-                "speaker_id": "cdq2",
-                "action": "toggle",
-                "accepted": True,
-                "speaker": {"id": "cdq2", "status": "paused"},
-            }
-        )
-        resp = await client.post("/api/speakers/cdq2/actions/toggle")
-        assert resp.status == 200
-        data = await resp.json()
-        assert data["accepted"] is True
-        client.app["on_control_speaker"].assert_awaited_once_with("cdq2", "toggle")
+        client.app["get_speakers"] = lambda: [{"id": "cdq2", "status": "playing"}]
+        callback = client.app["on_control_speaker"]
+        callback.return_value = {"accepted": False}
 
-    async def test_control_rejected_returns_conflict(self, client: TestClient) -> None:
-        client.app["on_control_speaker"] = AsyncMock(
-            return_value={
-                "speaker_id": "cdq2",
-                "action": "pause",
-                "accepted": False,
-                "speaker": {"id": "cdq2", "status": "idle"},
-            }
-        )
+        resp = await client.post("/api/speakers/cdq2/actions/toggle")
+
+        assert resp.status == 202
+        assert await resp.json() == {
+            "speaker_id": "cdq2",
+            "action": "toggle",
+            "accepted": True,
+            "queued": True,
+        }
+        callback.assert_awaited_once_with("cdq2", "toggle")
+
+    async def test_control_offline_speaker_returns_conflict(self, client: TestClient) -> None:
+        client.app["get_speakers"] = lambda: [{"id": "cdq2", "status": "disconnected"}]
+
         resp = await client.post("/api/speakers/cdq2/actions/pause")
+
         assert resp.status == 409
+        client.app["on_control_speaker"].assert_not_awaited()
 
     async def test_control_unknown_speaker(self, client: TestClient) -> None:
         client.app["on_control_speaker"] = AsyncMock(side_effect=KeyError("missing"))

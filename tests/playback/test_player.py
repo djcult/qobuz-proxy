@@ -241,6 +241,8 @@ class TestContextUuidPropagation:
         reporter.update_context = MagicMock()
         player._play_reporter = reporter
 
+        player.note_websocket_reconnected()
+
         # Stale PAUSED snapshot: same track, far-behind position, different context.
         await player.apply_remote_state(
             track_id="222",

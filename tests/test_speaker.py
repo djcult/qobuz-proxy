@@ -587,6 +587,8 @@ class TestNowPlayingStatus:
         player = MagicMock()
         player.state = PlaybackState.PLAYING
         player.current_track.metadata = {"title": "Song", "quality_name": "FLAC Hi-Res"}
+        player.current_position_ms = 1000
+        player.duration_ms = 3000
         player._volume = 50  # Initial default — never updated in fixed-volume mode
         speaker._player = player
         return speaker
@@ -713,14 +715,26 @@ class TestSpeakerPlaybackControls:
 
     async def test_next_requests_qobuz_authoritative_queue(self):
         speaker = Speaker(config=_make_speaker_config(), api_client=_make_api_client(), app_id="id")
+        speaker._is_running = True
         speaker._ws_manager = MagicMock()
-        speaker._ws_manager.request_next_track = AsyncMock()
-        assert await speaker.next() is True
-        speaker._ws_manager.request_next_track.assert_awaited_once_with()
+        request_next = speaker._ws_manager.request_next_track = AsyncMock(return_value=True)
 
-    async def test_previous_delegates_to_player(self):
+        assert await speaker.next() is True
+        request_next.assert_awaited_once()
+        (still_needed,) = request_next.await_args.args
+        assert still_needed() is True
+        speaker._is_running = False
+        assert still_needed() is False
+
+    async def test_previous_requests_qobuz_authoritative_queue(self):
         speaker = Speaker(config=_make_speaker_config(), api_client=_make_api_client(), app_id="id")
-        speaker._player = MagicMock()
-        speaker._player.previous_track = AsyncMock(return_value=True)
+        speaker._is_running = True
+        speaker._ws_manager = MagicMock()
+        request_previous = speaker._ws_manager.request_previous_track = AsyncMock(return_value=True)
+
         assert await speaker.previous() is True
-        speaker._player.previous_track.assert_awaited_once_with()
+        request_previous.assert_awaited_once()
+        (still_needed,) = request_previous.await_args.args
+        assert still_needed() is True
+        speaker._is_running = False
+        assert still_needed() is False
