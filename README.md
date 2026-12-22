@@ -140,17 +140,21 @@ backend:
       - type: low_shelf
         frequency_hz: 120
         gain_db: 4.0
+        slope: 0.5
       - type: high_shelf
         frequency_hz: 3500
         gain_db: 1.0
+        slope: 0.5
 ```
 
 Keep your existing `backend.alsa` device settings. For multi-speaker YAML,
 place the same `eq` mapping on the individual ALSA speaker entry.
 Filter types are `low_shelf` and `high_shelf`, frequencies must be
 between 1 and 22049 Hz (valid at every supported sample rate), and the
-preamp and shelf gains must be between -60 and +60 dB. Shelves use a
-gentle slope of 0.5.
+preamp and shelf gains must be between -60 and +60 dB. Each shelf has an
+optional dimensionless Audio EQ Cookbook `slope` (S) from 0.01 to 1.0.
+Omitting it uses 0.5. Lower values give a gentler transition and 1.0
+gives the steepest monotonic shelf.
 
 The proxy speaker card displays a Loudness On/Off button when the preset
 is configured. Changes take effect during playback with a 20 ms crossfade.

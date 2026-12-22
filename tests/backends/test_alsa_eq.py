@@ -1,6 +1,7 @@
 """Hardware-free tests for Loudness DSP and live ALSA switching."""
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
@@ -44,6 +45,24 @@ def test_shelf_frequency_response(rate, shelf, expected):
         fs=rate,
     )
     assert 20 * np.log10(np.abs(response)) == pytest.approx(expected, abs=0.01)
+
+
+@pytest.mark.parametrize("rate", [44100, 192000])
+@pytest.mark.parametrize("shelf", PRESET.filters)
+def test_shelf_slope_controls_transition(rate, shelf):
+    frequencies = [shelf.frequency_hz / 2, shelf.frequency_hz, shelf.frequency_hz * 2]
+    responses = []
+    for slope in (0.01, 0.5, 1.0):
+        _, response = signal.sosfreqz(
+            [shelf_coefficients(replace(shelf, slope=slope), rate)],
+            worN=frequencies,
+            fs=rate,
+        )
+        db = 20 * np.log10(np.abs(response))
+        assert db[1] == pytest.approx(shelf.gain_db / 2, abs=0.001)
+        responses.append(abs(db[0] - db[2]))
+    assert responses[0] < responses[1] < responses[2]
+    assert shelf_coefficients(shelf, rate) == shelf_coefficients(replace(shelf, slope=0.5), rate)
 
 
 @pytest.mark.parametrize("bits", [16, 24, 32])
@@ -146,8 +165,6 @@ def test_crossfade_spans_chunks_and_reverses_without_a_jump():
 
 
 async def test_startup_enabled_applies_preset_to_first_chunk():
-    from dataclasses import replace
-
     pcm = FakePcm()
     decoder = FakeDecoder()
     preset = replace(PRESET, enabled=True)

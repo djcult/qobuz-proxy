@@ -11,12 +11,12 @@ from .pcm import PcmFormat
 
 
 def shelf_coefficients(shelf: ShelfConfig, sample_rate: int) -> list[float]:
-    """Audio EQ Cookbook shelf biquad, with a gentle slope S = 0.5."""
+    """Audio EQ Cookbook shelf biquad with configurable slope S."""
     a = 10 ** (shelf.gain_db / 40)
     omega = 2 * math.pi * shelf.frequency_hz / sample_rate
     cosine = math.cos(omega)
     sine = math.sin(omega)
-    slope = 0.5
+    slope = shelf.slope
     alpha = sine / 2 * math.sqrt((a + 1 / a) * (1 / slope - 1) + 2)
     beta = 2 * math.sqrt(a) * alpha
     if shelf.type == "low_shelf":

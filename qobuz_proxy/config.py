@@ -119,6 +119,7 @@ class ShelfConfig:
     type: str
     frequency_hz: float
     gain_db: float
+    slope: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -154,13 +155,17 @@ def parse_eq_config(raw: Any, path: str) -> EqConfig:
     shelves = []
     for i, shelf in enumerate(filters):
         label = f"{path}.filters[{i}]"
-        if not isinstance(shelf, dict) or shelf.keys() != {"type", "frequency_hz", "gain_db"}:
+        required = {"type", "frequency_hz", "gain_db"}
+        if not isinstance(shelf, dict) or not required <= shelf.keys():
             raise ConfigError(f"{label} requires type, frequency_hz and gain_db")
+        if shelf.keys() - (required | {"slope"}):
+            raise ConfigError(f"{label} contains unknown settings")
         if shelf["type"] not in ("low_shelf", "high_shelf"):
             raise ConfigError(f"{label}.type must be low_shelf or high_shelf")
         frequency = number(shelf["frequency_hz"], f"{label}.frequency_hz", 1, 22049)
         gain = number(shelf["gain_db"], f"{label}.gain_db", -60, 60)
-        shelves.append(ShelfConfig(shelf["type"], frequency, gain))
+        slope = number(shelf.get("slope", 0.5), f"{label}.slope", 0.01, 1.0)
+        shelves.append(ShelfConfig(shelf["type"], frequency, gain, slope))
     return EqConfig(enabled, preamp, tuple(shelves))
 
 

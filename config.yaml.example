@@ -34,9 +34,11 @@ backend:
   #     - type: low_shelf
   #       frequency_hz: 120
   #       gain_db: 4.0
+  #       slope: 0.5           # optional, 0.01 to 1.0
   #     - type: high_shelf
   #       frequency_hz: 3500
   #       gain_db: 1.0
+  #       slope: 0.5
   # alsa:
   #   device: "hw:CARD,0"       # Exact hardware PCM; default/plughw are rejected
   #   latency_us: 500000         # ALSA hardware-buffer target

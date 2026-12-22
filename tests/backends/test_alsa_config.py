@@ -51,6 +51,7 @@ backend:
       - type: low_shelf
         frequency_hz: 120
         gain_db: 4.0
+        slope: 0.75
       - type: high_shelf
         frequency_hz: 3500
         gain_db: 1.0
@@ -60,6 +61,8 @@ backend:
     assert preset is not None
     assert preset.enabled is False
     assert preset.preamp_db == -5
+    assert preset.filters[0].slope == 0.75
+    assert preset.filters[1].slope == 0.5
     assert config.speakers[0].eq == preset
     save_config(config, path)
     assert load_config(path).speakers[0].eq == preset
@@ -79,4 +82,11 @@ backend:
 )
 def test_invalid_eq_config(eq, error):
     with pytest.raises(ConfigError, match=error):
+        dict_to_config({"backend": {"type": "alsa", "eq": eq}})
+
+
+@pytest.mark.parametrize("slope", [0, 0.001, -0.5, 1.01, True, "0.5", float("nan"), float("inf")])
+def test_invalid_shelf_slope(slope):
+    eq = {"filters": [{"type": "low_shelf", "frequency_hz": 120, "gain_db": 4, "slope": slope}]}
+    with pytest.raises(ConfigError, match=r"filters\[0\]\.slope"):
         dict_to_config({"backend": {"type": "alsa", "eq": eq}})
