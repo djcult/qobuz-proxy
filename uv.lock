@@ -1294,6 +1294,9 @@ dev = [
     { name = "ruff" },
     { name = "types-pyyaml" },
 ]
+eq = [
+    { name = "qobuz-proxy", extra = ["eq"] },
+]
 
 [package.metadata]
 requires-dist = [
@@ -1320,6 +1323,7 @@ dev = [
     { name = "ruff", specifier = ">=0.1.0" },
     { name = "types-pyyaml", specifier = ">=6.0" },
 ]
+eq = [{ name = "qobuz-proxy", extras = ["eq"] }]
 
 [[package]]
 name = "ruff"

@@ -124,11 +124,12 @@ device configured for their working setup.
 
 #### Optional Loudness preset
 
-ALSA playback defaults to bit-perfect PCM. To offer a manually switched
-Loudness preset, install the optional DSP dependencies with
-`uv sync --no-dev --extra eq` (or `pip install 'qobuz-proxy[eq]'`),
-and keep using `--extra eq` on later `uv sync` runs. Add the following to
-your existing backend settings:
+ALSA playback defaults to bit-perfect PCM. Both `uv sync` and
+`uv sync --no-dev` install the Loudness dependencies automatically.
+For pip installations, use `pip install 'qobuz-proxy[eq]'`.
+To omit the DSP dependencies from a uv installation, use
+`uv sync --no-dev --no-group eq`. To offer a manually switched Loudness
+preset, add the following to your existing backend settings:
 
 ```yaml
 backend:

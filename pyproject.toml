@@ -38,7 +38,7 @@ dependencies = [
 Repository = "https://github.com/leolobato/qobuz-proxy"
 "Bug Tracker" = "https://github.com/leolobato/qobuz-proxy/issues"
 
-# Optional runtime feature: the local (PortAudio) audio backend.
+# Optional runtime features: local (PortAudio) audio and ALSA Loudness.
 [project.optional-dependencies]
 local = [
     "sounddevice>=0.4.6",
@@ -54,6 +54,8 @@ eq = [
 # Development tooling (PEP 735 dependency group). uv installs the `dev` group
 # by default on `uv sync` — see [tool.uv].default-groups below.
 [dependency-groups]
+# Install Loudness in the default uv environment using the same optional extra.
+eq = ["qobuz-proxy[eq]"]
 dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
@@ -68,7 +70,7 @@ qobuz-proxy = "qobuz_proxy.cli:main"
 # uv manages the local environment (.venv + uv.lock). See .claude/CLAUDE.md.
 [tool.uv]
 package = true                 # build & install this project (editable) into the env
-default-groups = ["dev"]       # `uv sync` includes the dev group unless --no-dev
+default-groups = ["dev", "eq"] # --no-dev skips development tools only
 
 [tool.setuptools.packages.find]
 where = ["."]
