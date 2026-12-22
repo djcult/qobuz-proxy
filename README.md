@@ -122,6 +122,44 @@ service user can access `/dev/snd/*` (typically membership in `audio`,
 requiring a logout/reboot to take effect). Existing users should preserve the
 device configured for their working setup.
 
+#### Optional Loudness preset
+
+ALSA playback defaults to bit-perfect PCM. To offer a manually switched
+Loudness preset, install the optional DSP dependencies with
+`uv sync --no-dev --extra eq` (or `pip install 'qobuz-proxy[eq]'`),
+and keep using `--extra eq` on later `uv sync` runs. Add the following to
+your existing backend settings:
+
+```yaml
+backend:
+  type: alsa
+  eq:
+    enabled: false
+    preamp_db: -5.0
+    filters:
+      - type: low_shelf
+        frequency_hz: 120
+        gain_db: 4.0
+      - type: high_shelf
+        frequency_hz: 3500
+        gain_db: 1.0
+```
+
+Keep your existing `backend.alsa` device settings. For multi-speaker YAML,
+place the same `eq` mapping on the individual ALSA speaker entry.
+Filter types are `low_shelf` and `high_shelf`, frequencies must be
+between 1 and 22049 Hz (valid at every supported sample rate), and the
+preamp and shelf gains must be between -60 and +60 dB. Shelves use a
+gentle slope of 0.5.
+
+The proxy speaker card displays a Loudness On/Off button when the preset
+is configured. Changes take effect during playback with a 20 ms crossfade.
+The configured startup default remains in YAML. Without an EQ block, or
+with Loudness Off after the fade, the original decoded bytes go directly
+to the ALSA write path. NumPy and SciPy load when the preset is first enabled.
+The native sample rate, bit depth and frame count are preserved. Choose
+adequate preamp attenuation for your shelf gains to avoid clipping.
+
 #### 2. Install the service
 
 The tracked [`contrib/qobuz-proxy.service`](contrib/qobuz-proxy.service)

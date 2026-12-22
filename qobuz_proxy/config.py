@@ -9,11 +9,12 @@ Priority order (highest to lowest):
 """
 
 import logging
+import math
 import os
 import platform
 import re
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
@@ -113,12 +114,63 @@ class LocalConfig:
     buffer_size: int = 2048  # Audio buffer size in frames
 
 
+@dataclass(frozen=True)
+class ShelfConfig:
+    type: str
+    frequency_hz: float
+    gain_db: float
+
+
+@dataclass(frozen=True)
+class EqConfig:
+    enabled: bool = False
+    preamp_db: float = 0.0
+    filters: tuple[ShelfConfig, ...] = ()
+
+
+def parse_eq_config(raw: Any, path: str) -> EqConfig:
+    """Validate the optional preset without importing audio dependencies."""
+
+    def number(value: Any, label: str, minimum: float, maximum: float) -> float:
+        if (
+            type(value) not in (int, float)
+            or not minimum <= value <= maximum
+            or not math.isfinite(value)
+        ):
+            raise ConfigError(f"{label} must be a number between {minimum} and {maximum}")
+        return float(value)
+
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path} must be a mapping")
+    if raw.keys() - {"enabled", "preamp_db", "filters"}:
+        raise ConfigError(f"{path} contains unknown settings")
+    enabled = raw.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ConfigError(f"{path}.enabled must be true or false")
+    preamp = number(raw.get("preamp_db", 0.0), f"{path}.preamp_db", -60, 60)
+    filters = raw.get("filters")
+    if not isinstance(filters, list) or not filters:
+        raise ConfigError(f"{path}.filters must be a non-empty list of shelves")
+    shelves = []
+    for i, shelf in enumerate(filters):
+        label = f"{path}.filters[{i}]"
+        if not isinstance(shelf, dict) or shelf.keys() != {"type", "frequency_hz", "gain_db"}:
+            raise ConfigError(f"{label} requires type, frequency_hz and gain_db")
+        if shelf["type"] not in ("low_shelf", "high_shelf"):
+            raise ConfigError(f"{label}.type must be low_shelf or high_shelf")
+        frequency = number(shelf["frequency_hz"], f"{label}.frequency_hz", 1, 22049)
+        gain = number(shelf["gain_db"], f"{label}.gain_db", -60, 60)
+        shelves.append(ShelfConfig(shelf["type"], frequency, gain))
+    return EqConfig(enabled, preamp, tuple(shelves))
+
+
 @dataclass
 class AlsaConfig:
     """Direct ALSA hardware backend configuration."""
 
     device: str = "hw:0,0"
     latency_us: int = 500_000
+    eq: EqConfig | None = None
 
 
 @dataclass
@@ -165,6 +217,7 @@ class SpeakerConfig:
     audio_buffer_size: int = 2048
     alsa_device: str = "hw:0,0"
     alsa_latency_us: int = 500_000
+    eq: EqConfig | None = None
 
 
 @dataclass
@@ -282,6 +335,12 @@ def speaker_config_to_dict(sc: SpeakerConfig) -> dict:
     elif sc.backend_type == "alsa":
         d["alsa_device"] = sc.alsa_device
         d["alsa_latency_us"] = sc.alsa_latency_us
+        if sc.eq is not None:
+            d["eq"] = {
+                "enabled": sc.eq.enabled,
+                "preamp_db": sc.eq.preamp_db,
+                "filters": [asdict(shelf) for shelf in sc.eq.filters],
+            }
     return d
 
 
@@ -303,6 +362,7 @@ def _single_speaker_from_config(config: Config) -> SpeakerConfig:
         audio_buffer_size=config.backend.local.buffer_size,
         alsa_device=config.backend.alsa.device,
         alsa_latency_us=config.backend.alsa.latency_us,
+        eq=config.backend.alsa.eq,
     )
 
 
@@ -375,6 +435,8 @@ def _validate_speakers(speakers: list[SpeakerConfig]) -> None:
             errors.append(f"Speaker '{s.name}': DLNA IP address is required")
         if s.backend_type not in ("dlna", "local", "alsa", "stub"):
             errors.append(f"Speaker '{s.name}': unknown backend type '{s.backend_type}'")
+        if s.eq is not None and s.backend_type != "alsa":
+            errors.append(f"Speaker '{s.name}': eq requires the ALSA backend")
         if s.backend_type == "alsa" and not s.alsa_device.startswith("hw:"):
             errors.append(f"Speaker '{s.name}': ALSA device must be an explicit hw: device")
         if s.backend_type == "alsa" and not 10_000 <= s.alsa_latency_us <= 5_000_000:
@@ -414,6 +476,9 @@ def _parse_yaml_speakers(raw_speakers: list[dict], config: Config) -> list[Speak
             audio_buffer_size=int(raw.get("audio_buffer_size", 2048)),
             alsa_device=raw.get("alsa_device", "hw:0,0"),
             alsa_latency_us=int(raw.get("alsa_latency_us", 500_000)),
+            eq=parse_eq_config(raw["eq"], f"Speaker '{raw.get('name', 'QobuzProxy')}'.eq")
+            if "eq" in raw
+            else None,
         )
         speakers.append(speaker)
     return speakers
@@ -669,6 +734,10 @@ def dict_to_config(d: dict) -> Config:
             config.backend.local.buffer_size = local.get(
                 "buffer_size", config.backend.local.buffer_size
             )
+        if "eq" in b:
+            if config.backend.type != "alsa":
+                raise ConfigError("backend.eq requires backend.type: alsa")
+            config.backend.alsa.eq = parse_eq_config(b["eq"], "backend.eq")
         if "alsa" in b:
             alsa = b["alsa"]
             config.backend.alsa.device = alsa.get("device", config.backend.alsa.device)

@@ -46,6 +46,11 @@ local = [
     "soundfile>=0.12.1",
 ]
 
+eq = [
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+]
+
 # Development tooling (PEP 735 dependency group). uv installs the `dev` group
 # by default on `uv sync` — see [tool.uv].default-groups below.
 [dependency-groups]

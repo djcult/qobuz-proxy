@@ -123,6 +123,30 @@ async def _handle_remove_speaker(request: web.Request) -> web.Response:
         return web.json_response({"error": "speaker not found"}, status=404)
 
 
+async def _handle_set_loudness(request: web.Request) -> web.Response:
+    """Set the runtime preset state and return the confirmed value."""
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(body, dict) or type(body.get("enabled")) is not bool:
+        return web.json_response({"error": "enabled must be a boolean"}, status=400)
+
+    speaker_id = request.match_info["speaker_id"]
+    speaker = next((s for s in request.app["get_speakers"]() if s["id"] == speaker_id), None)
+    if speaker is None or "loudness_enabled" not in speaker["config"]:
+        return web.json_response({"error": "Loudness not configured"}, status=404)
+    if speaker["status"] in {"disconnected", "starting"}:
+        return web.json_response({"error": "speaker not running"}, status=409)
+    try:
+        enabled = await request.app["on_set_loudness"](speaker_id, body["enabled"])
+    except KeyError:
+        return web.json_response({"error": "speaker not found"}, status=404)
+    except (ValueError, RuntimeError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response({"enabled": enabled})
+
+
 async def _handle_control_speaker(request: web.Request) -> web.Response:
     """Queue a semantic playback action and acknowledge without waiting for playback."""
     speaker_id = request.match_info["speaker_id"]
@@ -189,6 +213,7 @@ def register_speaker_routes(app: web.Application) -> None:
     app.router.add_post("/api/discover/dlna", _handle_discover_dlna)
     app.router.add_get("/api/discover/audio-devices", _handle_discover_audio_devices)
     app.router.add_get("/api/speakers", _handle_get_speakers)
+    app.router.add_put("/api/speakers/{speaker_id}/loudness", _handle_set_loudness)
     app.router.add_post("/api/speakers", _handle_add_speaker)
     app.router.add_put("/api/speakers/{speaker_id}", _handle_edit_speaker)
     app.router.add_delete("/api/speakers/{speaker_id}", _handle_remove_speaker)

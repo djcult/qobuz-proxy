@@ -56,6 +56,8 @@ def _configured_speaker_status(sc: SpeakerConfig, status: str) -> dict:
         config_dict["alsa_device"] = sc.alsa_device
         config_dict["alsa_latency_us"] = sc.alsa_latency_us
         config_dict["fixed_volume"] = True
+        if sc.eq is not None:
+            config_dict["loudness_enabled"] = sc.eq.enabled
     return {
         "id": slugify_name(sc.name),
         "name": sc.name,
@@ -524,6 +526,7 @@ class QobuzProxy:
             audio_buffer_size=int(body.get("buffer_size", old_config.audio_buffer_size)),
             alsa_device=body.get("alsa_device", old_config.alsa_device),
             alsa_latency_us=int(body.get("alsa_latency_us", old_config.alsa_latency_us)),
+            eq=old_config.eq,
         )
 
         # The edited speaker replaces any pending boot retry of the old config.
@@ -624,6 +627,12 @@ class QobuzProxy:
             raise KeyError(speaker_id)
         return await speaker.play_album(album_id)
 
+    async def _on_set_loudness(self, speaker_id: str, enabled: bool) -> bool:
+        speaker = next((s for s in self._speakers if slugify_name(s.name) == speaker_id), None)
+        if speaker is None:
+            raise KeyError(speaker_id)
+        return await speaker.set_loudness(enabled)
+
     async def _on_control_speaker(self, speaker_id: str, action: str) -> dict:
         """Apply a semantic playback action to a running speaker."""
         speaker = next(
@@ -703,6 +712,7 @@ class QobuzProxy:
         self._web_app["on_edit_speaker"] = self._on_edit_speaker
         self._web_app["on_remove_speaker"] = self._on_remove_speaker
         self._web_app["on_control_speaker"] = self._on_control_speaker
+        self._web_app["on_set_loudness"] = self._on_set_loudness
         self._web_app["on_play_album"] = self._on_play_album
         self._web_app["local_audio_enabled"] = os.environ.get(
             "QOBUZPROXY_LOCAL_AUDIO_UI", ""

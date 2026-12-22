@@ -26,6 +26,17 @@ backend:
   # local:
   #   device: "default"         # Audio device name or "default"
   #   buffer_size: 2048         # Audio buffer size in frames
+  # Optional ALSA Loudness preset (install qobuz-proxy[eq] before enabling).
+  # eq:
+  #   enabled: false
+  #   preamp_db: -5.0
+  #   filters:
+  #     - type: low_shelf
+  #       frequency_hz: 120
+  #       gain_db: 4.0
+  #     - type: high_shelf
+  #       frequency_hz: 3500
+  #       gain_db: 1.0
   # alsa:
   #   device: "hw:CARD,0"       # Exact hardware PCM; default/plughw are rejected
   #   latency_us: 500000         # ALSA hardware-buffer target

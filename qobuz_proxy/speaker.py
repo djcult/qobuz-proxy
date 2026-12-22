@@ -111,6 +111,13 @@ class Speaker:
         """Human-readable speaker name (used as Qobuz Connect device name)."""
         return self._config.name
 
+    async def set_loudness(self, enabled: bool) -> bool:
+        from qobuz_proxy.backends.alsa import AlsaAudioBackend
+
+        if not self._is_running or not isinstance(self._backend, AlsaAudioBackend):
+            raise ValueError("ALSA speaker is not running")
+        return await self._backend.set_loudness(enabled)
+
     def get_status(self) -> dict:
         """Return rich status dict for API responses."""
         from qobuz_proxy.config import slugify_name
@@ -169,6 +176,14 @@ class Speaker:
         elif self._config.backend_type == "alsa":
             config_dict["alsa_device"] = self._config.alsa_device
             config_dict["fixed_volume"] = True
+            if self._config.eq is not None:
+                from qobuz_proxy.backends.alsa import AlsaAudioBackend
+
+                config_dict["loudness_enabled"] = (
+                    self._backend.loudness_enabled
+                    if isinstance(self._backend, AlsaAudioBackend)
+                    else self._config.eq.enabled
+                )
 
         return {
             "id": slugify_name(self._config.name),
@@ -252,6 +267,7 @@ class Speaker:
                 alsa=AlsaConfig(
                     device=self._config.alsa_device,
                     latency_us=self._config.alsa_latency_us,
+                    eq=self._config.eq,
                 ),
             ),
             server=ServerConfig(

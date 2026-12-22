@@ -36,10 +36,13 @@ from .dlna import (
     MetadataServiceURLProvider,
 )
 
-try:
-    from .local import LocalAudioBackend
-except ImportError:
-    pass  # sounddevice/numpy not installed
+def __getattr__(name: str):
+    if name == "LocalAudioBackend":
+        from .local import LocalAudioBackend
+
+        return LocalAudioBackend
+    raise AttributeError(name)
+
 
 try:
     from .alsa import AlsaAudioBackend

@@ -2,6 +2,13 @@
 
 import asyncio
 import threading
+import subprocess
+import sys
+from unittest.mock import AsyncMock
+
+import pytest
+
+from qobuz_proxy.config import EqConfig, ShelfConfig
 
 from qobuz_proxy.backends.alsa.backend import AlsaAudioBackend
 from qobuz_proxy.backends.alsa.pcm import PcmFormat
@@ -322,3 +329,58 @@ async def test_rapid_replacement_waits_for_previous_pcm_close() -> None:
     assert events.index("old.close.completed") < events.index("first-replacement.open")
     assert events.index("old.close.completed") < events.index("final.open")
     await backend.stop()
+
+
+@pytest.mark.parametrize("eq", [None, EqConfig(False, -5, (ShelfConfig("low_shelf", 120, 4),))])
+async def test_default_loudness_bypass_passes_original_bytes(eq):
+    data = bytes(range(6)) * 480
+
+    class OriginalBytesDecoder(FakeDecoder):
+        async def decode(self, url, *, skip_ms, on_format, on_pcm):
+            await on_format(PcmFormat(48000, 2, 24))
+            await on_pcm(data)
+            await self.release.wait()
+
+    pcm = FakePcm()
+    backend = AlsaAudioBackend(eq=eq, pcm_factory=lambda: pcm, decoder_factory=OriginalBytesDecoder)
+    backend._load_eq = AsyncMock(side_effect=AssertionError("EQ loaded in bypass"))
+    assert await backend.connect()
+    await backend.play("url", _metadata())
+    assert pcm.writes[0] is data
+    backend._load_eq.assert_not_awaited()
+    assert backend._eq_processor_class is None
+    await backend.stop()
+
+
+def test_alsa_import_does_not_load_eq_dependencies():
+    # Test a fresh interpreter even when other pytest modules import NumPy.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from qobuz_proxy.config import dict_to_config
+from qobuz_proxy.backends.alsa import AlsaAudioBackend
+from qobuz_proxy.backends.factory import BackendFactory
+BackendFactory.list_available_backends()
+for settings in ({}, {"eq": {"enabled": False, "filters": [
+    {"type": "low_shelf", "frequency_hz": 120, "gain_db": 4}
+]}}):
+    config = dict_to_config({"backend": {"type": "alsa", **settings}})
+    AlsaAudioBackend(eq=config.backend.alsa.eq)
+assert "numpy" not in sys.modules
+assert "scipy" not in sys.modules
+assert "qobuz_proxy.backends.alsa.eq" not in sys.modules
+""",
+        ],
+        check=True,
+    )
+
+
+async def test_missing_eq_dependencies_leave_runtime_off():
+    backend = AlsaAudioBackend(eq=EqConfig(False, -5, (ShelfConfig("low_shelf", 120, 4),)))
+    backend._load_eq = AsyncMock(side_effect=RuntimeError("Loudness requires qobuz-proxy[eq]"))
+    with pytest.raises(RuntimeError, match="Loudness requires"):
+        await backend.set_loudness(True)
+    assert backend.loudness_enabled is False

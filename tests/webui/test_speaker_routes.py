@@ -221,3 +221,23 @@ class TestSpeakerPlaybackControl:
         resp = await client.post("/api/speakers/cdq2/actions/explode")
         assert resp.status == 404
         client.app["on_control_speaker"].assert_not_awaited()
+
+
+async def test_loudness_runtime_route():
+    app = make_app()
+    speaker = {"id": "alsa", "status": "playing", "config": {"loudness_enabled": False}}
+    app["get_speakers"] = lambda: [speaker]
+    app["on_set_loudness"] = AsyncMock(return_value=True)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.put("/api/speakers/alsa/loudness", json={"enabled": True})
+        assert response.status == 200
+        assert await response.json() == {"enabled": True}
+        app["on_set_loudness"].assert_awaited_once_with("alsa", True)
+        response = await client.put("/api/speakers/alsa/loudness", json={"enabled": "false"})
+        assert response.status == 400
+        speaker["status"] = "disconnected"
+        response = await client.put("/api/speakers/alsa/loudness", json={"enabled": False})
+        assert response.status == 409
+        speaker["config"] = {}
+        response = await client.put("/api/speakers/alsa/loudness", json={"enabled": False})
+        assert response.status == 404

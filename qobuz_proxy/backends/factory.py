@@ -5,9 +5,10 @@ Provides factory methods to instantiate backends by type name.
 """
 
 import logging
+from importlib.util import find_spec
 from typing import Optional
 
-from qobuz_proxy.config import Config
+from qobuz_proxy.config import Config, EqConfig
 
 from .base import AudioBackend
 from .dlna import DLNABackend
@@ -40,12 +41,21 @@ class BackendRegistry:
     @classmethod
     def get(cls, type_name: str) -> Optional[type[AudioBackend]]:
         """Get backend class by type name."""
+        if type_name == "local" and type_name not in cls._backends:
+            try:
+                from .local import LocalAudioBackend
+            except ImportError:
+                return None
+            cls.register("local", LocalAudioBackend)
         return cls._backends.get(type_name)
 
     @classmethod
     def available_types(cls) -> list[str]:
         """Get list of registered backend type names."""
-        return list(cls._backends.keys())
+        available = list(cls._backends)
+        if "local" not in available and find_spec("numpy") is not None:
+            available.append("local")
+        return available
 
 
 class BackendFactory:
@@ -90,6 +100,7 @@ class BackendFactory:
             return await cls.create_alsa(
                 device=config.backend.alsa.device,
                 latency_us=config.backend.alsa.latency_us,
+                eq=config.backend.alsa.eq,
             )
         else:
             # Generic instantiation for registered backends
@@ -182,11 +193,15 @@ class BackendFactory:
         device: str = "hw:0,0",
         latency_us: int = 500_000,
         name: Optional[str] = None,
+        *,
+        eq: EqConfig | None = None,
     ) -> AudioBackend:
         """Create a direct ALSA hardware backend."""
         from qobuz_proxy.backends.alsa import AlsaAudioBackend
 
-        backend = AlsaAudioBackend(device=device, latency_us=latency_us, name=name or "ALSA Audio")
+        backend = AlsaAudioBackend(
+            device=device, latency_us=latency_us, name=name or "ALSA Audio", eq=eq
+        )
         if await backend.connect():
             return backend
         raise BackendNotFoundError(f"Failed to initialize ALSA device {device}")
@@ -199,14 +214,6 @@ class BackendFactory:
 
 # Register backends
 BackendRegistry.register("dlna", DLNABackend)
-
-# Register local backend (lazy - import only when used)
-try:
-    from qobuz_proxy.backends.local import LocalAudioBackend
-
-    BackendRegistry.register("local", LocalAudioBackend)
-except ImportError:
-    pass  # sounddevice not installed
 
 try:
     from qobuz_proxy.backends.alsa import AlsaAudioBackend

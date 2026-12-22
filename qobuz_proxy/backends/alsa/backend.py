@@ -6,14 +6,18 @@ import asyncio
 import logging
 import sys
 from dataclasses import dataclass
-from typing import Callable, Optional, Protocol
+from typing import TYPE_CHECKING, Callable, Optional, Protocol
 
 from qobuz_proxy.backends.base import AudioBackend
 from qobuz_proxy.backends.types import BackendInfo, BackendTrackMetadata, PlaybackState
+from qobuz_proxy.config import EqConfig
 
 from .decoder import DecoderError, FlacProcessDecoder
 from .monitor import PcmMonitor
 from .pcm import AlsaPcm, PcmDevice, PcmFormat
+
+if TYPE_CHECKING:
+    from .eq import EqProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +48,7 @@ class AlsaTelemetry:
 
 
 class AlsaAudioBackend(AudioBackend):
-    """Streams FLAC as bit-perfect integer PCM to an explicit ALSA ``hw:`` device."""
+    """Streams integer PCM to an explicit ALSA ``hw:`` device with optional Loudness."""
 
     def __init__(
         self,
@@ -52,12 +56,17 @@ class AlsaAudioBackend(AudioBackend):
         latency_us: int = 500_000,
         name: str = "ALSA Audio",
         *,
+        eq: EqConfig | None = None,
         pcm_factory: Optional[Callable[[], PcmDevice]] = None,
         decoder_factory: Optional[Callable[[], Decoder]] = None,
     ) -> None:
         super().__init__(name)
         if not device.startswith("hw:") or device.startswith("plughw:"):
             raise ValueError("ALSA backend requires an explicit hw: device")
+        self._eq_config = eq
+        self._loudness_enabled = eq.enabled if eq else False
+        self._eq_processor_class: type[EqProcessor] | None = None
+        self._eq_lock = asyncio.Lock()
         self._device = device
         self._latency_us = latency_us
         self._pcm_factory = pcm_factory or (lambda: AlsaPcm(device, latency_us))
@@ -82,6 +91,32 @@ class AlsaAudioBackend(AudioBackend):
     def supports_gapless(self) -> bool:
         return False
 
+    @property
+    def loudness_enabled(self) -> bool:
+        return self._loudness_enabled
+
+    async def _load_eq(self) -> None:
+        if self._eq_processor_class is None:
+
+            def load() -> type[EqProcessor]:
+                from .eq import EqProcessor
+
+                return EqProcessor
+
+            try:
+                self._eq_processor_class = await asyncio.to_thread(load)
+            except ImportError as exc:
+                raise RuntimeError("Loudness requires qobuz-proxy[eq] (NumPy and SciPy)") from exc
+
+    async def set_loudness(self, enabled: bool) -> bool:
+        if self._eq_config is None:
+            raise ValueError("Loudness is not configured")
+        async with self._eq_lock:
+            if enabled:
+                await self._load_eq()
+            self._loudness_enabled = enabled
+            return self._loudness_enabled
+
     async def connect(self) -> bool:
         if sys.platform != "linux":
             logger.error("The ALSA backend is only available on Linux")
@@ -93,7 +128,9 @@ class AlsaAudioBackend(AudioBackend):
         try:
             # Constructing the PCM validates the device spelling without opening it.
             self._pcm_factory()
-        except (OSError, ValueError) as exc:
+            if self._loudness_enabled:
+                await self._load_eq()
+        except (OSError, ValueError, RuntimeError) as exc:
             logger.error(f"Invalid ALSA configuration: {exc}")
             return False
         self._is_connected = True
@@ -129,7 +166,11 @@ class AlsaAudioBackend(AudioBackend):
         pcm = self._pcm
         started: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
+        processor: EqProcessor | None = None
+
         async def on_format(audio_format: PcmFormat) -> None:
+            nonlocal processor
+            processor = None
             if audio_format.sample_rate not in (44100, 48000, 88200, 96000, 176400, 192000):
                 raise RuntimeError(f"Unsupported source sample rate: {audio_format.sample_rate} Hz")
             self._format = audio_format
@@ -137,8 +178,22 @@ class AlsaAudioBackend(AudioBackend):
             await _pcm_call(pcm.open, audio_format)
 
         async def on_pcm(data: bytes) -> None:
+            nonlocal processor
             if generation != self._generation or self._pcm is not pcm:
                 raise asyncio.CancelledError
+            if self._loudness_enabled or processor is not None:
+                if processor is None:
+                    assert self._eq_config is not None
+                    assert self._format is not None
+                    assert self._eq_processor_class is not None
+                    processor = self._eq_processor_class(
+                        self._eq_config,
+                        self._format,
+                        initially_wet=self._frames_submitted == 0,
+                    )
+                data = processor.process(data, self._loudness_enabled)
+                if processor.bypassed and not self._loudness_enabled:
+                    processor = None
             frames = await _pcm_call(pcm.write, data)
             if self._format is not None:
                 self._monitor.publish(data, self._format)

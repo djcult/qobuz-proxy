@@ -7,6 +7,8 @@
     var addPanelOpen = false;
     var selectedBackend = null;
     var selectedDevice = null;
+    var loudnessPending = false;
+    var statusGeneration = 0;
 
     // -------------------------------------------------------------------------
     // Auth
@@ -156,6 +158,12 @@
     function renderActions(s) {
         var html = '<div class="speaker-actions">';
         var idArg = escapeAttr(JSON.stringify(s.id));
+        if (s.backend === "alsa" && typeof s.config.loudness_enabled === "boolean") {
+            var enabled = s.config.loudness_enabled;
+            var disabled = s.status === "disconnected" || s.status === "starting";
+            html += '<button aria-pressed="' + enabled + '" onclick="toggleLoudness(this, ' + idArg + ')"' +
+                (disabled ? ' disabled' : '') + '>Loudness ' + (enabled ? 'On' : 'Off') + '</button>';
+        }
         html += '<button onclick="editSpeaker(' + idArg + ')">Edit</button>';
         html += '</div>';
         return html;
@@ -295,7 +303,7 @@
     }
 
     function updateSpeakers(speakers) {
-        if (addPanelOpen) return;
+        if (addPanelOpen || loudnessPending) return;
 
         // While editing, skip re-render only after the form is in the DOM —
         // otherwise the initial click-to-edit never gets a chance to render it.
@@ -322,6 +330,40 @@
             }
         }
         container.innerHTML = html;
+    }
+
+    // -------------------------------------------------------------------------
+    // Loudness runtime control
+
+    function toggleLoudness(button, id) {
+        if (loudnessPending) return;
+        loudnessPending = true;
+        statusGeneration++;
+        button.disabled = true;
+        var enabled = button.getAttribute("aria-pressed") !== "true";
+        fetch("api/speakers/" + encodeURIComponent(id) + "/loudness", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: enabled })
+        })
+            .then(function (r) {
+                return r.json().then(function (data) {
+                    if (!r.ok) throw new Error(data.error || "Failed to set Loudness");
+                    return data;
+                });
+            })
+            .then(function (data) {
+                button.setAttribute("aria-pressed", String(data.enabled));
+                button.textContent = "Loudness " + (data.enabled ? "On" : "Off");
+            })
+            .catch(function (err) { showError(err.message); })
+            .finally(function () {
+                button.disabled = false;
+                loudnessPending = false;
+                statusGeneration++;
+                lastSpeakersJson = null;
+                fetchStatus();
+            });
     }
 
     // -------------------------------------------------------------------------
@@ -804,12 +846,14 @@
     // -------------------------------------------------------------------------
 
     function fetchStatus() {
+        var generation = statusGeneration;
         fetch("api/status")
             .then(function (response) {
                 if (!response.ok) throw new Error("HTTP " + response.status);
                 return response.json();
             })
             .then(function (data) {
+                if (generation !== statusGeneration) return;
                 var auth = data.auth || {};
 
                 if (auth.authenticated) {
@@ -858,6 +902,7 @@
     window.startDLNADiscovery = startDLNADiscovery;
     window.submitAddSpeaker = submitAddSpeaker;
     window.editSpeaker = editSpeaker;
+    window.toggleLoudness = toggleLoudness;
     window.cancelEdit = cancelEdit;
     window.submitEditSpeaker = submitEditSpeaker;
     window.removeSpeaker = removeSpeaker;

@@ -461,6 +461,17 @@ p {
     color: #fff;
 }
 
+.speaker-actions button[aria-pressed="true"] {
+    border-color: #388e3c;
+    background: #1b3a1b;
+    color: #6fbf6f;
+}
+
+.speaker-actions button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
 .speaker-idle-info {
     color: #666666;
     font-size: 13px;
